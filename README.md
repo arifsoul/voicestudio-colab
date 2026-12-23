@@ -1,20 +1,22 @@
-# VoiceStudio Colab Launcher (Web UI + API + MCP)
+# VoiceStudio Colab Launcher (Tunneling + Google Drive Persistence)
 
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/arifsoul/voicestudio-colab/blob/main/voicestudio_colab_launcher.ipynb)
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](LICENSE)
 
-Hosting [**VoiceStudio**](https://github.com/debpalash/VoiceStudio) (**Web UI + REST API + Mounted Streamable HTTP MCP `/mcp/`**) di **Google Colab GPU** dengan penyimpanan model TTS & data permanen di **Google Drive**, serta pilihan tunnel publik **`ngrok`** atau **`cloudflared`**.
+Launcher ringan untuk menjalankan [**VoiceStudio**](https://github.com/debpalash/VoiceStudio) di **Google Colab GPU** dengan penyimpanan model TTS & data permanen di **Google Drive**, serta pilihan tunnel publik **`ngrok`** atau **`cloudflared`**.
+
+Semua fitur **MCP (Integrations)**, manajemen profil suara, model, dan pengaturan akses dikelola **secara native dari VoiceStudio Web UI** — launcher ini berfokus hanya pada setup lingkungan Colab, penyimpanan Google Drive, unduhan model awal, dan tunneling.
 
 ## Fitur Utama
 
-- **Clone Otomatis & Terpisah**: Meng-clone [`debpalash/VoiceStudio`](https://github.com/debpalash/VoiceStudio) ke `/content/drive/MyDrive/voicestudio-colab/VoiceStudio` sehingga mudah di-update tanpa konflik dengan skrip Colab.
-- **Model TTS Permanen di Google Drive**: Mengunduh dan memverifikasi model TTS wajib **`k2-fsa/OmniVoice`** (~3 GB, 600+ bahasa termasuk Bahasa Indonesia & Inggris, zero-shot voice cloning & voice design) ke `/content/drive/MyDrive/voicestudio-colab/hf_cache` (aman untuk Google Drive FUSE dengan `HF_HUB_DISABLE_XET=1`).
-- **Web UI Tersimpan di Drive**: Build React Web UI (`frontend/dist`) dijalankan di SSD lokal `/tmp` lalu disalin permanen ke Drive sehingga sesi Colab berikutnya langsung siap pakai tanpa build ulang.
-- **PyTorch CUDA Colab Tetap Utuh**: Menggunakan constraint dinamis agar `torch` / `torchaudio` / `torchvision` CUDA bawaan Colab tidak tertimpa.
+- **Clone Otomatis & Terpisah**: Meng-clone [`debpalash/VoiceStudio`](https://github.com/debpalash/VoiceStudio) ke `/content/drive/MyDrive/voicestudio-colab/VoiceStudio` tanpa memodifikasi repo upstream.
+- **Model TTS Permanen di Google Drive**: Mengunduh & memverifikasi model TTS wajib **`k2-fsa/OmniVoice`** (~3 GB, 600+ bahasa termasuk Bahasa Indonesia & Inggris) ke `/content/drive/MyDrive/voicestudio-colab/hf_cache` (aman untuk Google Drive FUSE dengan `HF_HUB_DISABLE_XET=1`).
+- **Web UI Tersimpan di Drive**: Build React Web UI (`frontend/dist`) dilakukan sekali di `/tmp` lalu disimpan permanen ke Drive agar sesi Colab berikutnya langsung siap pakai.
+- **PyTorch CUDA Colab Tetap Utuh**: Constraint dinamis menjaga `torch` / `torchaudio` / `torchvision` CUDA bawaan Colab tidak tertimpa.
 - **Pilihan Tunnel Publik (`ngrok` atau `cloudflared`)**:
   - **`ngrok`**: mendukung custom static domain (`NGROK_DOMAIN`) + `NGROK_AUTHTOKEN`.
-  - **`cloudflared`**: Cloudflare Quick Tunnel (`https://*.trycloudflare.com`) tanpa perlu akun/token (juga mendukung `cloudflared-named` via `CLOUDFLARED_TOKEN`).
-- **Siap Koneksi MCP (`/mcp/`)**: Menjalankan tunnel terlebih dahulu agar hostname persisnya langsung didaftarkan ke `OMNIVOICE_MCP_ALLOWED_HOSTS` (lolos DNS-rebinding guard MCP SDK), diamankan dengan persistent Bearer API Key (`OMNIVOICE_MCP_REQUIRE_API_KEY=1`), serta otomatis menghasilkan file konfigurasi MCP siap copy-paste.
+  - **`cloudflared`**: Cloudflare Quick Tunnel (`https://*.trycloudflare.com`) tanpa akun/token (juga mendukung `cloudflared-named` via `CLOUDFLARED_TOKEN`).
+- **Native VoiceStudio UI & MCP**: Launcher meneruskan hostname tunnel ke `OMNIVOICE_PUBLIC_API_BASE` dan `OMNIVOICE_MCP_ALLOWED_HOSTS` agar **Web UI** dan endpoint **native `/mcp/`** langsung dapat digunakan dari menu **Integrations** di VoiceStudio UI.
 
 ## Struktur Direktori di Google Drive
 
@@ -22,31 +24,30 @@ Hosting [**VoiceStudio**](https://github.com/debpalash/VoiceStudio) (**Web UI + 
 /content/drive/MyDrive/voicestudio-colab/
 ├── voicestudio_colab_launcher.ipynb   # Notebook launcher utama di Google Colab
 ├── colab/
-│   ├── colab_env.py                   # Loader Colab Secrets, GitHub auth, Drive env & persistent API key
+│   ├── colab_env.py                   # Loader Colab Secrets, GitHub auth & Drive persistence env
 │   ├── setup_colab.py                 # Installer dependensi Python, cloudflared, cuDNN 8 & Web UI build
 │   ├── download_models.py             # Pengunduh & verifikator model TTS k2-fsa/OmniVoice ke Drive
-│   └── launch.py                      # Launcher server VoiceStudio + tunnel (ngrok/cloudflared) + MCP
+│   └── launch.py                      # Launcher VoiceStudio + tunnel (ngrok / cloudflared)
 ├── VoiceStudio/                       # (gitignored) Clone upstream debpalash/VoiceStudio
 ├── hf_cache/                          # (gitignored) Cache HuggingFace permanen di Drive
-├── omnivoice_data/                    # (gitignored) SQLite DB, profil suara, hasil audio
-├── secrets/                           # (gitignored) API key persisten & config MCP runtime
-└── logs/                              # (gitignored) Log server, ngrok, dan cloudflared
+├── omnivoice_data/                    # (gitignored) SQLite DB, profil suara & hasil audio
+└── logs/                              # (gitignored) Log server, ngrok, cloudflared & status tunnel
 ```
 
 ## Prasyarat (Colab Secrets)
 
-Buka menu **Secrets** (ikon kunci di sidebar kiri Google Colab), tambahkan key berikut, dan aktifkan **Notebook access**:
+Tambahkan secret yang diperlukan di menu **Secrets** (ikon kunci di sidebar kiri Google Colab) dan aktifkan **Notebook access**:
 
 | Secret | Wajib? | Keterangan |
 |---|---|---|
 | `HF_TOKEN` | Opsional (disarankan) | Token Hugging Face untuk unduhan lebih cepat & model gated |
 | `NGROK_AUTHTOKEN` | Wajib jika pilih `ngrok` | Authtoken dari dashboard ngrok |
-| `NGROK_DOMAIN` | Opsional (`ngrok`) | Static domain gratis/berbayar dari ngrok |
+| `NGROK_DOMAIN` | Opsional (`ngrok`) | Static domain ngrok |
 | `GITHUB_AUTHTOKEN` | Opsional | Token GitHub jika perlu autentikasi git |
 | `GITHUB_USERNAME` | Opsional | Username GitHub untuk git credential helper |
 | `CLOUDFLARED_TOKEN` | Opsional | Hanya untuk mode `cloudflared-named` |
 
-> Jika tidak menggunakan `ngrok`, cukup pilih `TUNNEL_PROVIDER = "cloudflared"` di Cell 2 atau Cell 5 — tidak memerlukan token tunnel apa pun.
+> Jika tidak menggunakan `ngrok`, cukup pilih `TUNNEL_PROVIDER = "cloudflared"` di Cell 2 atau Cell 5 tanpa perlu token tunnel apa pun.
 
 ## Cara Menjalankan
 
@@ -56,30 +57,10 @@ Buka menu **Secrets** (ikon kunci di sidebar kiri Google Colab), tambahkan key b
    - **Cell 2**: Pilih `TUNNEL_PROVIDER` (`ngrok` atau `cloudflared`), muat Colab Secrets, dan clone/verifikasi repo `VoiceStudio`.
    - **Cell 3**: Install dependensi VoiceStudio, `pyngrok`, `cloudflared`, dan build Web UI (tersimpan di Drive).
    - **Cell 4**: Download & verifikasi model TTS `k2-fsa/OmniVoice` ke Google Drive.
-   - **Cell 5**: Jalankan server VoiceStudio + tunnel pilihan Anda; output menampilkan Public URL, Web UI, MCP URL, API Key, dan config MCP siap pakai.
-   - **Cell 6**: Uji end-to-end `/health`, Web UI, MCP Streamable HTTP (`initialize`, `tools/list`, `check_health`, `generate_speech`) + pemutar audio inline.
-   - **Cell 7**: Utilitas untuk melihat status/config MCP, berpindah tunnel (`switch_to_ngrok` / `switch_to_cloudflared`), melihat log, atau menghentikan server.
-
-## Contoh Koneksi MCP (Streamable HTTP)
-
-Setelah Cell 5 berjalan, salin konfigurasi dari output notebook (atau dari `secrets/mcp_http_config.json`):
-
-```json
-{
-  "mcpServers": {
-    "voicestudio": {
-      "url": "https://<your-tunnel-domain>/mcp/",
-      "headers": {
-        "X-OmniVoice-Client-Id": "antigravity",
-        "Authorization": "Bearer <YOUR_PERSISTENT_API_KEY>",
-        "ngrok-skip-browser-warning": "true"
-      }
-    }
-  }
-}
-```
-
-> Untuk `cloudflared`, header `ngrok-skip-browser-warning` tidak diperlukan dan otomatis dihilangkan pada file config yang dihasilkan.
+   - **Cell 5**: Jalankan VoiceStudio + tunnel pilihan Anda.
+   - **Cell 6**: Verifikasi publik `/health`, Web UI `/`, dan kesiapan native `/mcp/`.
+   - **Cell 7**: Utilitas untuk cek status tunnel, berpindah antara `ngrok` <-> `cloudflared`, melihat log, atau menghentikan server.
+3. Buka URL **Web UI** yang tampil pada output Cell 5, lalu atur **MCP** langsung dari menu **Integrations** dan **Settings** bawaan VoiceStudio UI.
 
 ## Lisensi
 

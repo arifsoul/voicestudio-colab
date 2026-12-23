@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
 """
-Google Colab Production Launcher for VoiceStudio (API + Web UI + Mounted Streamable HTTP MCP).
+Google Colab Tunnel Launcher for VoiceStudio.
 
-Supports:
-  - ngrok (using NGROK_AUTHTOKEN + optional static NGROK_DOMAIN)
+Runs the native VoiceStudio server (Web UI + REST API + native MCP /mcp/)
+and exposes it via a selectable public HTTPS tunnel:
+  - ngrok (NGROK_AUTHTOKEN + optional static NGROK_DOMAIN)
   - cloudflared (Cloudflare Quick Tunnel, no account required)
-  - cloudflared-named (optional permanent Cloudflare Named Tunnel with CLOUDFLARED_TOKEN)
+  - cloudflared-named (optional Cloudflare Named Tunnel via CLOUDFLARED_TOKEN)
   - none (local / Colab proxy only)
 
-Starts the tunnel first so the exact public hostname is known before booting Uvicorn,
-configures OMNIVOICE_MCP_ALLOWED_HOSTS / OMNIVOICE_ALLOWED_ORIGINS / OMNIVOICE_API_KEY,
-verifies local + public /health and public /mcp/ Streamable HTTP, and writes ready-to-use
-MCP client config files into Google Drive.
+MCP configuration, voice bindings, and security settings are managed natively
+inside the VoiceStudio Web UI (Integrations & Settings). This launcher only
+handles starting the server, opening the tunnel, and passing the tunnel hostname
+to VoiceStudio's allowed-host env vars so the Web UI and native /mcp/ work cleanly.
 """
 
 from __future__ import annotations
@@ -43,16 +44,15 @@ from colab_env import (
     HF_HOME_DIR,
     LOGS_DIR,
     REPO_DIR,
-    SECRETS_DIR,
     apply_drive_persistence_env,
     configure_github_auth,
-    ensure_persistent_api_key,
     load_colab_secrets,
-    write_secure_json,
+    write_json,
 )
 
 TRYCLOUDFLARE_RE = re.compile(r"https://[a-zA-Z0-9-]+\.trycloudflare\.com")
 NGROK_HEADERS = {"ngrok-skip-browser-warning": "true"}
+STATE_FILE = LOGS_DIR / "runtime_tunnel.json"
 
 
 def _read_cmdline_args(pid: int) -> list[str]:
@@ -64,20 +64,6 @@ def _read_cmdline_args(pid: int) -> list[str]:
         return [part.decode("utf-8", errors="ignore") for part in raw if part]
     except Exception:
         return []
-
-
-def _pid_matches(pid: int, keywords: tuple[str, ...]) -> bool:
-    args = _read_cmdline_args(pid)
-    if not args:
-        return False
-    exe = Path(args[0]).name.lower()
-    cmdline = " ".join(args).lower()
-    if any(kw in exe for kw in keywords):
-        return True
-    # Also match `python3 -m uvicorn ...`
-    if "python" in exe and any(kw in cmdline for kw in keywords):
-        return True
-    return False
 
 
 def _ancestor_pids() -> set[int]:
@@ -94,6 +80,19 @@ def _ancestor_pids() -> set[int]:
         except Exception:
             break
     return pids
+
+
+def _pid_matches(pid: int, keywords: tuple[str, ...]) -> bool:
+    args = _read_cmdline_args(pid)
+    if not args:
+        return False
+    exe = Path(args[0]).name.lower()
+    cmdline = " ".join(args).lower()
+    if any(kw in exe for kw in keywords):
+        return True
+    if "python" in exe and any(kw in cmdline for kw in keywords):
+        return True
+    return False
 
 
 def _stop_pid(pid: int, keywords: tuple[str, ...], timeout: float = 5.0) -> bool:
@@ -117,12 +116,12 @@ def _stop_pid(pid: int, keywords: tuple[str, ...], timeout: float = 5.0) -> bool
     return True
 
 
-def stop_previous_processes(conn_file: Path, port: int) -> None:
+def stop_previous_processes(state_file: Path = STATE_FILE, port: int = 3900) -> None:
     stopped = False
     protected = _ancestor_pids()
-    if conn_file.exists():
+    if state_file.exists():
         try:
-            prev = json.loads(conn_file.read_text(encoding="utf-8"))
+            prev = json.loads(state_file.read_text(encoding="utf-8"))
             if isinstance(prev.get("tunnel_pid"), int):
                 if _stop_pid(prev["tunnel_pid"], ("ngrok", "cloudflared")):
                     print(f"[launcher] Stopped previous tunnel (pid={prev['tunnel_pid']}).", flush=True)
@@ -134,7 +133,6 @@ def stop_previous_processes(conn_file: Path, port: int) -> None:
         except Exception:
             pass
 
-    # Clean up any stray uvicorn on target port or stray tunnel processes (match actual exe, never shells)
     if Path("/proc").exists():
         for entry in Path("/proc").iterdir():
             if not entry.name.isdigit():
@@ -171,7 +169,7 @@ def ensure_ngrok_binary() -> str:
         cfg = conf.get_default()
         ngrok_path = cfg.ngrok_path
         if not os.path.exists(ngrok_path):
-            print("[launcher] Installing ngrok binary via pyngrok...")
+            print("[launcher] Installing ngrok binary via pyngrok...", flush=True)
             installer.install_ngrok(ngrok_path)
         if os.path.exists(ngrok_path):
             return str(ngrok_path)
@@ -192,7 +190,7 @@ def ensure_cloudflared_binary() -> str:
     if not os.access(target.parent, os.W_OK):
         target = BASE_DIR / "bin" / "cloudflared"
         target.parent.mkdir(parents=True, exist_ok=True)
-    print(f"[launcher] Downloading cloudflared -> {target}...")
+    print(f"[launcher] Downloading cloudflared -> {target}...", flush=True)
     url = "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64"
     urllib.request.urlretrieve(url, str(target))
     target.chmod(0o755)
@@ -385,193 +383,41 @@ def wait_for_health(base_url: str, server_proc: subprocess.Popen, log_path: Path
     raise RuntimeError(f"Server tidak healthy di {base_url}/health dalam {timeout}s ({last_err}).\nLog:\n{tail}")
 
 
-def ensure_model_license_accepted(local_url: str, api_key: str, repo_id: str = "k2-fsa/OmniVoice") -> dict:
-    """Accept VoiceStudio model license via official admin API if not already accepted."""
-    headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
-    r_status = httpx.get(
-        f"{local_url.rstrip('/')}/models/licenses/acceptance/{repo_id}",
-        headers=headers,
-        timeout=10.0,
-    )
-    r_status.raise_for_status()
-    info = r_status.json()
-    if info.get("accepted"):
-        return info
-    fp = info.get("fingerprint")
-    if not fp:
-        return info
-    r_acc = httpx.post(
-        f"{local_url.rstrip('/')}/models/licenses/accept",
-        headers=headers,
-        json={"repo_id": repo_id, "fingerprint": fp, "accepted": True},
-        timeout=10.0,
-    )
-    r_acc.raise_for_status()
-    return r_acc.json()
-
-
-def verify_public_endpoints(
-    public_url: str,
-    api_key: str,
-    require_mcp_key: bool,
-    tunnel_proc: Optional[subprocess.Popen],
-) -> dict:
-    """Verify both /health and Streamable HTTP /mcp/ initialize over the public tunnel URL."""
-    result = {"health_ok": False, "mcp_ok": False, "mcp_status": None, "mcp_detail": ""}
-
-    # Force IPv4 on Colab VMs where AAAA records (e.g. trycloudflare.com) fail with ENETUNREACH
-    transport = httpx.HTTPTransport(local_address="0.0.0.0")
-
-    # 1. Public /health
+def verify_public_tunnel(public_url: str, tunnel_proc: Optional[subprocess.Popen]) -> dict:
+    """Verify public tunnel reaches VoiceStudio /health (forcing IPv4 for Colab compatibility)."""
     last_err = ""
-    with httpx.Client(transport=transport, timeout=8.0) as client:
+    with httpx.Client(transport=httpx.HTTPTransport(local_address="0.0.0.0"), timeout=8.0) as client:
         for _ in range(20):
             if tunnel_proc and tunnel_proc.poll() is not None:
                 raise RuntimeError(f"Tunnel process exited unexpectedly (code={tunnel_proc.returncode}).")
             try:
                 r = client.get(f"{public_url}/health", headers=NGROK_HEADERS)
                 if r.status_code == 200:
-                    result["health_ok"] = True
-                    break
+                    return {"health_ok": True, "health": r.json()}
                 last_err = f"HTTP {r.status_code}: {r.text[:200]}"
             except Exception as exc:
                 last_err = str(exc)
             time.sleep(1.5)
-    if not result["health_ok"]:
-        raise RuntimeError(f"Public tunnel {public_url}/health gagal diakses ({last_err}).")
-
-    # 2. Public MCP Streamable HTTP initialize
-    mcp_headers = {
-        **NGROK_HEADERS,
-        "Content-Type": "application/json",
-        "Accept": "application/json, text/event-stream",
-        "X-OmniVoice-Client-Id": "colab-healthcheck",
-    }
-    if require_mcp_key and api_key:
-        mcp_headers["Authorization"] = f"Bearer {api_key}"
-
-    init_payload = {
-        "jsonrpc": "2.0",
-        "id": 1,
-        "method": "initialize",
-        "params": {
-            "protocolVersion": "2025-03-26",
-            "capabilities": {},
-            "clientInfo": {"name": "voicestudio-colab-verify", "version": "1.0.0"},
-        },
-    }
-    try:
-        with httpx.Client(transport=httpx.HTTPTransport(local_address="0.0.0.0"), timeout=15.0) as client:
-            r_mcp = client.post(
-                f"{public_url}/mcp/",
-                headers=mcp_headers,
-                json=init_payload,
-            )
-        result["mcp_status"] = r_mcp.status_code
-        if r_mcp.status_code == 200 and ("protocolVersion" in r_mcp.text or "serverInfo" in r_mcp.text):
-            result["mcp_ok"] = True
-            result["mcp_detail"] = "Streamable HTTP MCP initialize OK"
-        else:
-            result["mcp_detail"] = r_mcp.text[:300]
-    except Exception as exc:
-        result["mcp_detail"] = str(exc)
-
-    return result
+    raise RuntimeError(f"Public tunnel {public_url}/health gagal diakses ({last_err}).")
 
 
-def write_mcp_configs(public_url: str, api_key: str, require_mcp_key: bool) -> dict[str, Path]:
-    mcp_url = f"{public_url}/mcp/"
-    headers: dict[str, str] = {"X-OmniVoice-Client-Id": "antigravity"}
-    if require_mcp_key and api_key:
-        headers["Authorization"] = f"Bearer {api_key}"
-    if "ngrok" in public_url:
-        headers["ngrok-skip-browser-warning"] = "true"
-
-    http_cfg_path = SECRETS_DIR / "mcp_http_config.json"
-    http_cfg = {
-        "mcpServers": {
-            "voicestudio": {
-                "url": mcp_url,
-                "headers": headers,
-            }
-        }
-    }
-    write_secure_json(http_cfg_path, http_cfg)
-
-    codex_cfg_path = SECRETS_DIR / "mcp_codex_config.toml"
-    hdr_pairs = ", ".join(f'"{k}" = "{v}"' for k, v in headers.items())
-    codex_toml = (
-        "[mcp_servers.voicestudio]\n"
-        f'url = "{mcp_url}"\n'
-        f"http_headers = {{ {hdr_pairs} }}\n"
-    )
-    codex_cfg_path.write_text(codex_toml, encoding="utf-8")
-    try:
-        codex_cfg_path.chmod(0o600)
-    except OSError:
-        pass
-
-    shim_cfg_path = SECRETS_DIR / "mcp_stdio_shim_config.json"
-    shim_env = {
-        "OMNIVOICE_URL": public_url,
-        "OMNIVOICE_CLIENT_ID": "claude-code",
-    }
-    if api_key:
-        shim_env["OMNIVOICE_API_KEY"] = api_key
-    shim_cfg = {
-        "mcpServers": {
-            "voicestudio": {
-                "command": "python3",
-                "args": ["-m", "backend.mcp_shim"],
-                "cwd": str(REPO_DIR),
-                "env": shim_env,
-            }
-        }
-    }
-    write_secure_json(shim_cfg_path, shim_cfg)
-
-    return {
-        "http": http_cfg_path,
-        "codex": codex_cfg_path,
-        "stdio_shim": shim_cfg_path,
-    }
-
-
-def print_banner(
-    public_url: str,
-    local_url: str,
-    api_key: str,
-    tunnel_provider: str,
-    health: dict,
-    public_check: dict,
-    conn_file: Path,
-    mcp_files: dict[str, Path],
-) -> None:
-    line = "=" * 80
-    has_ui = (REPO_DIR / "frontend" / "dist" / "index.html").exists()
+def print_banner(public_url: str, local_url: str, tunnel_provider: str, health: dict) -> None:
+    line = "=" * 78
     print(f"\n{line}")
-    print("  VOICESTUDIO COLAB SERVER + MCP IS LIVE!")
+    print("  VOICESTUDIO COLAB TUNNEL IS LIVE!")
     print(line)
     print(f"  TUNNEL PROVIDER : {tunnel_provider}")
-    print(f"  PUBLIC URL      : {public_url}")
-    if has_ui:
-        print(f"  WEB UI          : {public_url}/")
-    print(f"  MCP STREAMABLE  : {public_url}/mcp/")
+    print(f"  WEB UI          : {public_url}/")
+    print(f"  NATIVE MCP URL  : {public_url}/mcp/")
     print(f"  API DOCS        : {public_url}/docs")
     print(f"  LOCAL URL       : {local_url}")
-    print(f"  API KEY         : {api_key}")
-    print(f"  DEVICE / GPU    : {health.get('device')} (status={health.get('status')})")
+    print(f"  DEVICE          : {health.get('device')} (version={health.get('version')})")
     print(f"  HF CACHE (DRIVE): {HF_HOME_DIR}")
     print(f"  DATA DIR (DRIVE): {DATA_DIR}")
-    print(f"  PUBLIC /health  : {'OK' if public_check.get('health_ok') else 'CHECK'}")
-    print(f"  PUBLIC /mcp/    : {'OK' if public_check.get('mcp_ok') else public_check.get('mcp_detail')}")
-    print(f"  CONNECTION JSON : {conn_file}")
-    print(f"  MCP HTTP CONFIG : {mcp_files['http']}")
-    print(f"  MCP CODEX TOML  : {mcp_files['codex']}")
     print(line)
-    print("\n--- MCP Client Config (Streamable HTTP - siap copy-paste) ---")
-    print(mcp_files["http"].read_text(encoding="utf-8"))
-    print(line, flush=True)
+    print("  Buka Web UI di atas -> menu Integrations / Settings untuk konfigurasi MCP")
+    print("  dan profil suara secara native dari VoiceStudio UI.")
+    print(f"{line}\n", flush=True)
 
 
 def main() -> int:
@@ -583,7 +429,7 @@ def main() -> int:
     if default_tunnel not in {"ngrok", "cloudflared", "cloudflared-named", "none"}:
         default_tunnel = "ngrok" if os.environ.get("NGROK_AUTHTOKEN", "").strip() else "cloudflared"
 
-    parser = argparse.ArgumentParser(description="Launch VoiceStudio backend + tunnel (ngrok/cloudflared) on Colab.")
+    parser = argparse.ArgumentParser(description="Launch VoiceStudio + tunnel (ngrok / cloudflared) on Colab.")
     parser.add_argument("--port", type=int, default=int(os.environ.get("OMNIVOICE_PORT", "3900")))
     parser.add_argument(
         "--tunnel",
@@ -592,25 +438,10 @@ def main() -> int:
     )
     parser.add_argument("--public-url", default=os.environ.get("VOICESTUDIO_PUBLIC_URL", ""))
     parser.add_argument("--colab-proxy-origin", default=os.environ.get("COLAB_PROXY_ORIGIN", ""))
-    parser.add_argument(
-        "--no-mcp-auth",
-        action="store_true",
-        help="Disable OMNIVOICE_MCP_REQUIRE_API_KEY (not recommended for public tunnels).",
-    )
-    parser.add_argument(
-        "--no-accept-license",
-        action="store_true",
-        help="Do not automatically accept k2-fsa/OmniVoice model license on startup.",
-    )
-    parser.add_argument("--rotate-key", action="store_true", help="Generate a new persistent API key.")
     parser.add_argument("--daemon", action="store_true", help="Keep server & tunnel running in background.")
     args = parser.parse_args()
 
-    conn_file = SECRETS_DIR / "runtime_connection.json"
-    stop_previous_processes(conn_file, port=args.port)
-
-    api_key = ensure_persistent_api_key(SECRETS_DIR, rotate=args.rotate_key)
-    require_mcp_key = not args.no_mcp_auth
+    stop_previous_processes(STATE_FILE, port=args.port)
 
     local_url = f"http://127.0.0.1:{args.port}"
     tunnel_proc: Optional[subprocess.Popen] = None
@@ -621,7 +452,7 @@ def main() -> int:
             tunnel_proc.terminate()
 
     try:
-        # 1. Start tunnel FIRST so we know the exact hostname for MCP DNS-rebinding allowlist
+        # 1. Start tunnel first so VoiceStudio receives the exact public URL & allowed host
         if args.tunnel == "ngrok":
             print("[launcher] Opening ngrok tunnel...", flush=True)
             tunnel_proc, public_url = start_ngrok(
@@ -652,7 +483,7 @@ def main() -> int:
             )
             public_url = (args.public_url or "").strip().rstrip("/") or local_url
 
-        # 2. Build VoiceStudio backend env with exact tunnel host allowlists
+        # 2. Configure VoiceStudio env so native Web UI & native /mcp/ accept the tunnel host
         env = os.environ.copy()
         env["PYTHONPATH"] = f"{REPO_DIR}:{REPO_DIR / 'backend'}"
         env["OMNIVOICE_SERVER_MODE"] = "1"
@@ -663,8 +494,8 @@ def main() -> int:
         env["HF_HUB_CACHE"] = str(HF_HOME_DIR / "hub")
         env["HF_HUB_DISABLE_XET"] = "1"
         env["OMNIVOICE_ANALYTICS_DISABLED"] = "1"
-        env["OMNIVOICE_API_KEY"] = api_key
-        env["OMNIVOICE_MCP_REQUIRE_API_KEY"] = "1" if require_mcp_key else "0"
+        # Let VoiceStudio manage MCP & auth natively (do not force custom keys)
+        env.pop("OMNIVOICE_MCP_REQUIRE_API_KEY", None)
 
         allowed_origins: list[str] = []
         mcp_allowed_hosts: list[str] = []
@@ -688,7 +519,7 @@ def main() -> int:
         if mcp_allowed_hosts:
             env["OMNIVOICE_MCP_ALLOWED_HOSTS"] = ",".join(dict.fromkeys(mcp_allowed_hosts))
 
-        # 3. Start VoiceStudio FastAPI/Uvicorn server
+        # 3. Start native VoiceStudio FastAPI/Uvicorn backend
         server_log = LOGS_DIR / "voicestudio_backend.log"
         server_log.parent.mkdir(parents=True, exist_ok=True)
         uvicorn_cmd = [
@@ -706,7 +537,7 @@ def main() -> int:
             "--forwarded-allow-ips",
             "*",
         ]
-        print(f"[launcher] Starting VoiceStudio backend on 127.0.0.1:{args.port} (log: {server_log})...", flush=True)
+        print(f"[launcher] Starting VoiceStudio on 127.0.0.1:{args.port} (log: {server_log})...", flush=True)
         log_fh = open(server_log, "a", encoding="utf-8")
         server_proc = subprocess.Popen(
             uvicorn_cmd,
@@ -728,62 +559,28 @@ def main() -> int:
                 except subprocess.TimeoutExpired:
                     server_proc.kill()
 
-        # 4. Wait for local /health
+        # 4. Wait for local & public /health
         health = wait_for_health(local_url, server_proc=server_proc, log_path=server_log, timeout=300.0)
-        print(f"[launcher] Local backend healthy: {health}", flush=True)
-
-        # 4b. Ensure k2-fsa/OmniVoice model licence is accepted (persisted in omnivoice_data/omnivoice.db)
-        if not args.no_accept_license:
-            try:
-                lic = ensure_model_license_accepted(local_url, api_key, "k2-fsa/OmniVoice")
-                print(
-                    f"[launcher] Model licence k2-fsa/OmniVoice: {lic.get('state')} "
-                    f"({lic.get('license') or 'CC-BY-NC-4.0'})",
-                    flush=True,
-                )
-            except Exception as lic_exc:
-                print(f"[launcher] Peringatan cek lisensi model: {lic_exc}", flush=True)
-
-        # 5. Verify public tunnel + MCP Streamable HTTP endpoint
-        public_check = {"health_ok": True, "mcp_ok": True, "mcp_status": 200, "mcp_detail": "local"}
         if public_url.startswith("https://"):
-            public_check = verify_public_endpoints(
-                public_url=public_url,
-                api_key=api_key,
-                require_mcp_key=require_mcp_key,
-                tunnel_proc=tunnel_proc,
-            )
+            pub = verify_public_tunnel(public_url, tunnel_proc)
+            health = pub.get("health") or health
 
-        mcp_files = write_mcp_configs(public_url, api_key, require_mcp_key)
-        conn_payload = {
+        state_payload = {
             "public_url": public_url,
             "local_url": local_url,
             "mcp_url": f"{public_url}/mcp/",
             "docs_url": f"{public_url}/docs",
-            "api_key": api_key,
-            "require_mcp_key": require_mcp_key,
             "tunnel_provider": args.tunnel,
             "server_pid": server_proc.pid,
             "tunnel_pid": tunnel_proc.pid if tunnel_proc else None,
             "started_at": datetime.now(timezone.utc).isoformat(),
             "health": health,
-            "public_check": public_check,
         }
-        write_secure_json(conn_file, conn_payload)
-
-        print_banner(
-            public_url=public_url,
-            local_url=local_url,
-            api_key=api_key,
-            tunnel_provider=args.tunnel,
-            health=health,
-            public_check=public_check,
-            conn_file=conn_file,
-            mcp_files=mcp_files,
-        )
+        write_json(STATE_FILE, state_payload)
+        print_banner(public_url=public_url, local_url=local_url, tunnel_provider=args.tunnel, health=health)
 
         if args.daemon:
-            print("[launcher] Daemon mode aktif — server & tunnel tetap berjalan di background.", flush=True)
+            print("[launcher] Daemon mode aktif — VoiceStudio & tunnel tetap berjalan di background.", flush=True)
             return 0
 
         signal.signal(signal.SIGINT, lambda *_: (_cleanup_all(), sys.exit(0)))
