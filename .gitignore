@@ -1,8 +1,9 @@
 # Cloned upstream repository (cloned at runtime by launcher)
 VoiceStudio/
 
-# Persistent model weights, HuggingFace cache, runtime data & audio outputs
+# Persistent model weights, HuggingFace cache, engine archives, runtime data & audio outputs
 hf_cache/
+engine_archives/
 omnivoice_data/
 models/
 outputs/

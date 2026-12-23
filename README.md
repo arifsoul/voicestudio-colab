@@ -17,7 +17,7 @@ Semua fitur **MCP (Integrations)**, manajemen profil suara, unduh model katalog,
   - **`ngrok`**: mendukung custom static domain (`NGROK_DOMAIN`) + `NGROK_AUTHTOKEN`.
   - **`cloudflared`**: Cloudflare Quick Tunnel (`https://*.trycloudflare.com`) tanpa akun/token (juga mendukung `cloudflared-named` via `CLOUDFLARED_TOKEN`).
 - **Native VoiceStudio UI & MCP**: Meneruskan hostname tunnel ke `OMNIVOICE_PUBLIC_API_BASE` & `OMNIVOICE_MCP_ALLOWED_HOSTS` agar menu **Integrations (MCP)** native di Web UI langsung dapat digunakan.
-- **Sidecar Engine Installer (Cell 8)**: Dropdown di notebook untuk memasang *sidecar engines* (`cosyvoice`, `voxcpm2`, `cohere-transcribe`, `qwen3-tts`, dll.) melalui endpoint resmi `http://127.0.0.1:3900/engines/sidecar/{engine_id}/install` langsung ke Google Drive (aman tanpa membuka `require_desktop` ke internet publik).
+- **Sidecar Engine Installer + Auto-Backup/Restore Archive (Cell 8 & Cell 3)**: Dropdown di notebook memasang *sidecar engines* (`cosyvoice`, `cohere-transcribe`, `voxcpm2`, `qwen3-tts`, dll.) di SSD lokal Colab (`/content/voicestudio_engines`) agar cepat & bebas error lock Drive FUSE, lalu otomatis mem-backup engine sebagai 1 file `.tar.zst` ke `/content/drive/MyDrive/voicestudio-colab/engine_archives/` dan otomatis me-restore kembali di sesi Colab berikutnya.
 
 ## Struktur Direktori di Google Drive
 
@@ -26,12 +26,14 @@ Semua fitur **MCP (Integrations)**, manajemen profil suara, unduh model katalog,
 ├── voicestudio_colab_launcher.ipynb   # Notebook launcher utama di Google Colab
 ├── colab/
 │   ├── colab_env.py                   # Loader Colab Secrets, GitHub auth, Drive env & persistent API key
-│   ├── setup_colab.py                 # Installer dependensi Python, cloudflared, cuDNN 8 & Web UI build
+│   ├── setup_colab.py                 # Installer dependensi Python, cloudflared, zstd, Web UI & auto-restore engine
 │   ├── download_models.py             # Pengunduh & verifikator model TTS k2-fsa/OmniVoice ke Drive
+│   ├── engine_archives.py             # Auto-backup (.tar.zst) & auto-restore sidecar engine ke/dari Drive
 │   └── launch.py                      # Launcher VoiceStudio + tunnel (ngrok / cloudflared)
 ├── VoiceStudio/                       # (gitignored) Clone upstream debpalash/VoiceStudio
 ├── hf_cache/                          # (gitignored) Cache HuggingFace permanen di Drive
-├── omnivoice_data/                    # (gitignored) SQLite DB, engine sidecar, profil suara & audio
+├── engine_archives/                   # (gitignored) Arsip .tar.zst sidecar engines (CosyVoice 3, dll.)
+├── omnivoice_data/                    # (gitignored) SQLite DB, profil suara & hasil audio
 ├── secrets/                           # (gitignored) Persistent OMNIVOICE_API_KEY & state tunnel aktif
 └── logs/                              # (gitignored) Log server, ngrok, dan cloudflared
 ```

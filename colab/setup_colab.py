@@ -35,14 +35,15 @@ def run(cmd: list[str] | str, *, cwd: Path | None = None, check: bool = True) ->
 
 def ensure_system_packages() -> None:
     need_ffmpeg = shutil.which("ffmpeg") is None
+    need_zstd = shutil.which("zstd") is None
     need_sndfile = not any(
         Path(p).exists()
         for p in ("/usr/lib/x86_64-linux-gnu/libsndfile.so.1", "/usr/lib/libsndfile.so.1")
     )
-    if need_ffmpeg or need_sndfile:
-        run("apt-get -qq update && apt-get -qq install -y ffmpeg libsndfile1")
+    if need_ffmpeg or need_sndfile or need_zstd:
+        run("apt-get -qq update && apt-get -qq install -y ffmpeg libsndfile1 zstd")
     else:
-        print("[setup] System packages (ffmpeg, libsndfile1) already present.")
+        print("[setup] System packages (ffmpeg, libsndfile1, zstd) already present.")
 
 
 def ensure_cloudflared() -> str:
@@ -247,6 +248,13 @@ def main() -> int:
     install_cudnn8_compat()
     if not args.skip_ui:
         build_web_ui(force=args.rebuild_ui)
+    # Restore any previously backed-up sidecar engines (e.g. cosyvoice, cohere-transcribe) from Drive
+    try:
+        import engine_archives
+
+        engine_archives.restore_all_engines(force=False)
+    except Exception as exc:
+        print(f"[setup] Peringatan restore arsip engine: {exc}", flush=True)
     verify_install()
     print("\n[setup] VoiceStudio Colab setup completed successfully!", flush=True)
     return 0
