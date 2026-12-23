@@ -1,9 +1,10 @@
-"""Colab Secrets, GitHub auth, and Google Drive persistence helpers for VoiceStudio."""
+"""Colab Secrets, GitHub auth, Drive persistence, and persistent API key helpers for VoiceStudio."""
 
 from __future__ import annotations
 
 import json
 import os
+import secrets
 import subprocess
 from pathlib import Path
 from typing import Dict, Iterable, Optional
@@ -12,6 +13,7 @@ BASE_DIR = Path("/content/drive/MyDrive/voicestudio-colab")
 REPO_DIR = BASE_DIR / "VoiceStudio"
 DATA_DIR = BASE_DIR / "omnivoice_data"
 HF_HOME_DIR = BASE_DIR / "hf_cache"
+SECRETS_DIR = BASE_DIR / "secrets"
 LOGS_DIR = BASE_DIR / "logs"
 
 COLAB_SECRET_KEYS = (
@@ -25,9 +27,13 @@ COLAB_SECRET_KEYS = (
 )
 
 
-def write_json(path: Path, payload: dict) -> Path:
+def write_secure_json(path: Path, payload: dict) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    try:
+        path.chmod(0o600)
+    except OSError:
+        pass
     return path
 
 
@@ -112,7 +118,7 @@ def configure_github_auth(
 
 def apply_drive_persistence_env() -> Dict[str, str]:
     """Ensure Drive directories exist and configure VoiceStudio + HuggingFace env vars."""
-    for d in (BASE_DIR, DATA_DIR, HF_HOME_DIR, HF_HOME_DIR / "hub", LOGS_DIR):
+    for d in (BASE_DIR, DATA_DIR, HF_HOME_DIR, HF_HOME_DIR / "hub", SECRETS_DIR, LOGS_DIR):
         d.mkdir(parents=True, exist_ok=True)
 
     env_map = {
@@ -129,3 +135,30 @@ def apply_drive_persistence_env() -> Dict[str, str]:
     for k, v in env_map.items():
         os.environ[k] = v
     return env_map
+
+
+def ensure_persistent_api_key(
+    secrets_dir: Path = SECRETS_DIR,
+    rotate: bool = False,
+) -> str:
+    """Return OMNIVOICE_API_KEY from Colab Secrets, persisted Drive file, or newly generated."""
+    key_file = secrets_dir / "api_key.json"
+    env_key = os.environ.get("OMNIVOICE_API_KEY", "").strip()
+
+    if not rotate and env_key:
+        write_secure_json(key_file, {"api_key": env_key})
+        return env_key
+
+    if not rotate and key_file.exists():
+        try:
+            saved = str(json.loads(key_file.read_text(encoding="utf-8")).get("api_key", "")).strip()
+            if saved:
+                os.environ["OMNIVOICE_API_KEY"] = saved
+                return saved
+        except Exception:
+            pass
+
+    new_key = secrets.token_urlsafe(32)
+    write_secure_json(key_file, {"api_key": new_key})
+    os.environ["OMNIVOICE_API_KEY"] = new_key
+    return new_key
