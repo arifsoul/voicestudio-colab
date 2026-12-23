@@ -17,7 +17,7 @@ Semua fitur **MCP (Integrations)**, manajemen profil suara, unduh model katalog,
   - **`ngrok`**: mendukung custom static domain (`NGROK_DOMAIN`) + `NGROK_AUTHTOKEN`.
   - **`cloudflared`**: Cloudflare Quick Tunnel (`https://*.trycloudflare.com`) tanpa akun/token (juga mendukung `cloudflared-named` via `CLOUDFLARED_TOKEN`).
 - **Native VoiceStudio UI & MCP**: Meneruskan hostname tunnel ke `OMNIVOICE_PUBLIC_API_BASE` & `OMNIVOICE_MCP_ALLOWED_HOSTS` agar menu **Integrations (MCP)** native di Web UI langsung dapat digunakan.
-- **Sidecar Engine Installer + Auto-Backup/Restore Archive (Cell 8 & Cell 3)**: Dropdown di notebook memasang *sidecar engines* (`cosyvoice`, `cohere-transcribe`, `voxcpm2`, `qwen3-tts`, dll.) di SSD lokal Colab (`/content/voicestudio_engines`) agar cepat & bebas error lock Drive FUSE, lalu otomatis mem-backup engine sebagai 1 file `.tar.zst` ke `/content/drive/MyDrive/voicestudio-colab/engine_archives/` dan otomatis me-restore kembali di sesi Colab berikutnya.
+- **Sidecar Engine Manager + Auto-Backup/Restore Archive (Cell 8 & Cell 3)**: Menampilkan status live tiap sidecar engine (`✅` Terpasang & Backup Drive, `📦` Terpasang di SSD, `💾` Backup di Drive, `⬜` Belum di-install) langsung di dropdown interaktif Cell 8. Engine dipasang di SSD lokal (`/content/voicestudio_engines`), otomatis di-backup sebagai 1 file `.tar.zst` ke `/content/drive/MyDrive/voicestudio-colab/engine_archives/`, dan otomatis di-restore di Cell 3 pada sesi Colab berikutnya.
 
 ## Struktur Direktori di Google Drive
 
@@ -29,6 +29,7 @@ Semua fitur **MCP (Integrations)**, manajemen profil suara, unduh model katalog,
 │   ├── setup_colab.py                 # Installer dependensi Python, cloudflared, zstd, Web UI & auto-restore engine
 │   ├── download_models.py             # Pengunduh & verifikator model TTS k2-fsa/OmniVoice ke Drive
 │   ├── engine_archives.py             # Auto-backup (.tar.zst) & auto-restore sidecar engine ke/dari Drive
+│   ├── engine_ui.py                   # Widget dropdown interaktif & indikator status live sidecar engines
 │   └── launch.py                      # Launcher VoiceStudio + tunnel (ngrok / cloudflared)
 ├── VoiceStudio/                       # (gitignored) Clone upstream debpalash/VoiceStudio
 ├── hf_cache/                          # (gitignored) Cache HuggingFace permanen di Drive
