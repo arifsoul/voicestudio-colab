@@ -497,6 +497,9 @@ def main() -> int:
         env["OMNIVOICE_BIND_HOST"] = "127.0.0.1"
         env["OMNIVOICE_PORT"] = str(args.port)
         env["OMNIVOICE_DATA_DIR"] = str(DATA_DIR)
+        env["OMNIVOICE_ENGINES_DIR"] = os.environ.get("OMNIVOICE_ENGINES_DIR", "/content/voicestudio_engines")
+        env["UV_CACHE_DIR"] = os.environ.get("UV_CACHE_DIR", "/tmp/uv-cache")
+        env["UV_LINK_MODE"] = "copy"
         env["HF_HOME"] = str(HF_HOME_DIR)
         env["HF_HUB_CACHE"] = str(HF_HOME_DIR / "hub")
         env["HF_HUB_DISABLE_XET"] = "1"

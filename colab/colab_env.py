@@ -118,11 +118,18 @@ def configure_github_auth(
 
 def apply_drive_persistence_env() -> Dict[str, str]:
     """Ensure Drive directories exist and configure VoiceStudio + HuggingFace env vars."""
-    for d in (BASE_DIR, DATA_DIR, HF_HOME_DIR, HF_HOME_DIR / "hub", SECRETS_DIR, LOGS_DIR):
+    engines_dir = Path("/content/voicestudio_engines")
+    uv_cache_dir = Path("/tmp/uv-cache")
+    for d in (BASE_DIR, DATA_DIR, HF_HOME_DIR, HF_HOME_DIR / "hub", SECRETS_DIR, LOGS_DIR, engines_dir, uv_cache_dir):
         d.mkdir(parents=True, exist_ok=True)
 
     env_map = {
         "OMNIVOICE_DATA_DIR": str(DATA_DIR),
+        # Sidecar engine venvs & .uv-cache need POSIX file locks/atomic persist
+        # (Google Drive FUSE rejects them with EPERM); model weights still live on Drive HF_HOME.
+        "OMNIVOICE_ENGINES_DIR": str(engines_dir),
+        "UV_CACHE_DIR": str(uv_cache_dir),
+        "UV_LINK_MODE": "copy",
         "HF_HOME": str(HF_HOME_DIR),
         "HF_HUB_CACHE": str(HF_HOME_DIR / "hub"),
         # Google Drive FUSE is more reliable without Xet chunk/flock IO.
