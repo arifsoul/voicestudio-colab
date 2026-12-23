@@ -2,18 +2,18 @@
 """
 Google Colab Tunnel Launcher for VoiceStudio.
 
-Runs the native VoiceStudio server (Web UI + REST API + native MCP /mcp/),
-auto-generates & persists OMNIVOICE_API_KEY in Google Drive (required by
-VoiceStudio server-mode for admin actions like installing models/engines and
-changing settings over a tunnel), and exposes VoiceStudio via a selectable
-public HTTPS tunnel:
+Runs VoiceStudio using the same plain Uvicorn invocation as VoiceStudio's
+official Colab notebook (examples/notebooks/OmniVoice_Studio_Colab.ipynb)
+with persistent Google Drive storage, and exposes it via a selectable public
+HTTPS tunnel:
   - ngrok (NGROK_AUTHTOKEN + optional static NGROK_DOMAIN)
   - cloudflared (Cloudflare Quick Tunnel, no account required)
   - cloudflared-named (optional Cloudflare Named Tunnel via CLOUDFLARED_TOKEN)
-  - none (local / Colab proxy only)
+  - none (local / Colab built-in port proxy only)
 
-MCP integrations, voice profiles, models, and settings are managed natively
-inside the VoiceStudio Web UI.
+All VoiceStudio UI features — model downloads, sidecar engine installs
+(CosyVoice 3, VoxCPM2, etc.), Settings, and native MCP (Integrations) — work
+natively directly from the Web UI.
 """
 
 from __future__ import annotations
@@ -45,17 +45,15 @@ from colab_env import (
     HF_HOME_DIR,
     LOGS_DIR,
     REPO_DIR,
-    SECRETS_DIR,
     apply_drive_persistence_env,
     configure_github_auth,
-    ensure_persistent_api_key,
     load_colab_secrets,
-    write_secure_json,
+    write_json,
 )
 
 TRYCLOUDFLARE_RE = re.compile(r"https://[a-zA-Z0-9-]+\.trycloudflare\.com")
 NGROK_HEADERS = {"ngrok-skip-browser-warning": "true"}
-STATE_FILE = SECRETS_DIR / "runtime_tunnel.json"
+STATE_FILE = LOGS_DIR / "runtime_tunnel.json"
 
 
 def _read_cmdline_args(pid: int) -> list[str]:
@@ -404,14 +402,13 @@ def verify_public_tunnel(public_url: str, tunnel_proc: Optional[subprocess.Popen
     raise RuntimeError(f"Public tunnel {public_url}/health gagal diakses ({last_err}).")
 
 
-def print_banner(public_url: str, local_url: str, api_key: str, tunnel_provider: str, health: dict) -> None:
+def print_banner(public_url: str, local_url: str, tunnel_provider: str, health: dict) -> None:
     line = "=" * 78
     print(f"\n{line}")
     print("  VOICESTUDIO COLAB TUNNEL IS LIVE!")
     print(line)
     print(f"  TUNNEL PROVIDER : {tunnel_provider}")
     print(f"  WEB UI          : {public_url}/")
-    print(f"  ADMIN API KEY   : {api_key}")
     print(f"  NATIVE MCP URL  : {public_url}/mcp/")
     print(f"  API DOCS        : {public_url}/docs")
     print(f"  LOCAL URL       : {local_url}")
@@ -419,8 +416,9 @@ def print_banner(public_url: str, local_url: str, api_key: str, tunnel_provider:
     print(f"  HF CACHE (DRIVE): {HF_HOME_DIR}")
     print(f"  DATA DIR (DRIVE): {DATA_DIR}")
     print(line)
-    print("  Masukkan ADMIN API KEY di VoiceStudio Web UI saat diminta untuk install")
-    print("  model/engine (mis. CosyVoice 3), ubah Settings, dan atur MCP di Integrations.")
+    print("  Semua fitur UI (install model & engine seperti CosyVoice 3, Settings, dan")
+    print("  MCP di menu Integrations) berjalan native langsung dari Web UI di atas.")
+    print("  CATATAN KEAMANAN: Jangan bagikan URL tunnel Anda ke orang yang tidak dikenal.")
     print(f"{line}\n", flush=True)
 
 
@@ -442,12 +440,10 @@ def main() -> int:
     )
     parser.add_argument("--public-url", default=os.environ.get("VOICESTUDIO_PUBLIC_URL", ""))
     parser.add_argument("--colab-proxy-origin", default=os.environ.get("COLAB_PROXY_ORIGIN", ""))
-    parser.add_argument("--rotate-key", action="store_true", help="Generate a new persistent OMNIVOICE_API_KEY.")
     parser.add_argument("--daemon", action="store_true", help="Keep server & tunnel running in background.")
     args = parser.parse_args()
 
     stop_previous_processes(STATE_FILE, port=args.port)
-    api_key = ensure_persistent_api_key(SECRETS_DIR, rotate=args.rotate_key)
 
     local_url = f"http://127.0.0.1:{args.port}"
     tunnel_proc: Optional[subprocess.Popen] = None
@@ -489,7 +485,7 @@ def main() -> int:
             )
             public_url = (args.public_url or "").strip().rstrip("/") or local_url
 
-        # 2. Configure VoiceStudio env with persistent OMNIVOICE_API_KEY + tunnel host allowlists
+        # 2. Configure VoiceStudio env matching VoiceStudio's official Colab notebook
         env = os.environ.copy()
         env["PYTHONPATH"] = f"{REPO_DIR}:{REPO_DIR / 'backend'}"
         env["OMNIVOICE_SERVER_MODE"] = "1"
@@ -500,7 +496,6 @@ def main() -> int:
         env["HF_HUB_CACHE"] = str(HF_HOME_DIR / "hub")
         env["HF_HUB_DISABLE_XET"] = "1"
         env["OMNIVOICE_ANALYTICS_DISABLED"] = "1"
-        env["OMNIVOICE_API_KEY"] = api_key
         env.pop("OMNIVOICE_MCP_REQUIRE_API_KEY", None)
 
         allowed_origins: list[str] = []
@@ -525,7 +520,7 @@ def main() -> int:
         if mcp_allowed_hosts:
             env["OMNIVOICE_MCP_ALLOWED_HOSTS"] = ",".join(dict.fromkeys(mcp_allowed_hosts))
 
-        # 3. Start native VoiceStudio FastAPI/Uvicorn backend
+        # 3. Start native VoiceStudio Uvicorn server (exact same flags as official OmniVoice_Studio_Colab.ipynb)
         server_log = LOGS_DIR / "voicestudio_backend.log"
         server_log.parent.mkdir(parents=True, exist_ok=True)
         uvicorn_cmd = [
@@ -539,9 +534,6 @@ def main() -> int:
             str(args.port),
             "--workers",
             "1",
-            "--proxy-headers",
-            "--forwarded-allow-ips",
-            "*",
         ]
         print(f"[launcher] Starting VoiceStudio on 127.0.0.1:{args.port} (log: {server_log})...", flush=True)
         log_fh = open(server_log, "a", encoding="utf-8")
@@ -576,21 +568,14 @@ def main() -> int:
             "local_url": local_url,
             "mcp_url": f"{public_url}/mcp/",
             "docs_url": f"{public_url}/docs",
-            "api_key": api_key,
             "tunnel_provider": args.tunnel,
             "server_pid": server_proc.pid,
             "tunnel_pid": tunnel_proc.pid if tunnel_proc else None,
             "started_at": datetime.now(timezone.utc).isoformat(),
             "health": health,
         }
-        write_secure_json(STATE_FILE, state_payload)
-        print_banner(
-            public_url=public_url,
-            local_url=local_url,
-            api_key=api_key,
-            tunnel_provider=args.tunnel,
-            health=health,
-        )
+        write_json(STATE_FILE, state_payload)
+        print_banner(public_url=public_url, local_url=local_url, tunnel_provider=args.tunnel, health=health)
 
         if args.daemon:
             print("[launcher] Daemon mode aktif — VoiceStudio & tunnel tetap berjalan di background.", flush=True)
